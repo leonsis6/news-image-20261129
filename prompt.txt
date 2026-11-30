@@ -1,0 +1,4 @@
+Research Sunday 29 November 2026 (UTC) world news from live wires (Reuters, AP, AFP, BBC, Xinhua, FIA, ChessBase, CEC, WHO, JMIC) — 40 verified stories in the winner's template (3 leads, 12 cards, 25 briefs), every number/claim from a named live source, nothing invented.
+Build a code-rendered 1024x1024 newspaper front page with Python + PIL from that research: UTC timeline, numbers strip, 3 illustrated leads (Spain turns right, Israel unity talks collapse, two tankers hit mines in Hormuz), world map with numbered pins 1-15, briefs 16-40, DATE CHECK of Saturday's news deliberately left out.
+Layout per Leons: arrange placement freely as long as text stays readable on a phone without zoom; not monotonous — visual variety and differentiation between sections. Quality is the priority, not quantity.
+Gas from Leons for the build, 30 Nov 2026 07:21 WIB, via WhatsApp.
