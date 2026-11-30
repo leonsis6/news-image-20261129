@@ -1,4 +1,4 @@
-// main.ts — news-image-20261128 entry (Node 22, standard library only).
+// main.ts — news-image-20261129 entry (Node 22, standard library only).
 //
 // The entry image lives beside this file as entry.png. Running this program
 // copies it to $MAKEFUN_OUTPUT_DIR/entry.png (default /output) after
@@ -18,21 +18,15 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SOURCE = join(HERE, "entry.png");
-const DEST_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const DEST = join(DEST_DIR, "entry.png");
+const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const EXPECTED_WIDTH = 1024;
+const EXPECTED_HEIGHT = 1024;
 
-const SIGNATURE = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
+// PNG signature: 137 80 78 71 13 10 26 10.
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function die(reason: string): never {
-  console.error(`main.ts: entry.png rejected: ${reason}`);
-  process.exit(1);
-}
-
-// CRC-32, PNG polynomial 0xEDB88320, built once at startup.
-function makeCrcTable(): Uint32Array {
+// CRC-32 (IEEE 802.3, polynomial 0xedb88320, reflected) — the checksum PNG uses.
+const CRC_TABLE: Uint32Array = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
     let c = n;
@@ -42,77 +36,86 @@ function makeCrcTable(): Uint32Array {
     table[n] = c >>> 0;
   }
   return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
-const TABLE = makeCrcTable();
-
-function crc32(bytes: Buffer): number {
-  let c = 0xffffffff;
-  for (const b of bytes) {
-    c = TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
+function fail(message: string): never {
+  console.error(`main.ts: ${message}`);
+  process.exit(1);
 }
 
-// Walk the chunk stream, checking every chunk's CRC, and return the IHDR
-// dimensions. Rejects anything that is not a complete PNG.
-function checkPng(buf: Buffer): { width: number; height: number } {
-  if (buf.length < 8 || !buf.subarray(0, 8).equals(SIGNATURE)) {
-    die("bad PNG signature");
+function main(): void {
+  const src = join(HERE, "entry.png");
+  const data = readFileSync(src);
+
+  // 1. PNG signature.
+  if (data.length < 8 || !data.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    fail("entry.png does not start with the PNG signature");
   }
-  let off = 8;
-  let width = 0;
-  let height = 0;
-  let sawIHDR = false;
-  let sawIEND = false;
-  while (off + 8 <= buf.length) {
-    const len = buf.readUInt32BE(off);
-    const type = buf.toString("latin1", off + 4, off + 8);
-    if (off + 12 + len > buf.length) {
-      die(`truncated ${type} chunk`);
+
+  // 2. Walk every chunk, checking structure and CRC-32.
+  let offset = 8;
+  let sawIhdr = false;
+  let lastType = "";
+  while (offset < data.length) {
+    if (offset + 8 > data.length) {
+      fail(`truncated chunk header at offset ${offset}`);
     }
-    const data = buf.subarray(off + 8, off + 8 + len);
-    const stored = buf.readUInt32BE(off + 8 + len);
-    const actual = crc32(Buffer.concat([Buffer.from(type, "latin1"), data]));
-    if (actual !== stored) {
-      die(`bad CRC in ${type} chunk`);
+    const length = data.readUInt32BE(offset);
+    const type = data.subarray(offset + 4, offset + 8).toString("latin1");
+    const chunkEnd = offset + 12 + length;
+    if (chunkEnd > data.length) {
+      fail(`truncated ${type} chunk at offset ${offset}`);
+    }
+    const storedCrc = data.readUInt32BE(offset + 8 + length);
+    const computedCrc = crc32(data.subarray(offset + 4, offset + 8 + length));
+    if (storedCrc !== computedCrc) {
+      fail(`${type} chunk at offset ${offset} has a bad CRC-32`);
     }
     if (type === "IHDR") {
-      if (len !== 13) {
-        die("bad IHDR length");
+      if (sawIhdr) {
+        fail("multiple IHDR chunks");
       }
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      sawIHDR = true;
-    }
-    off += 12 + len;
-    if (type === "IEND") {
-      if (len !== 0) {
-        die("bad IEND length");
+      if (offset !== 8) {
+        fail("IHDR is not the first chunk");
       }
-      sawIEND = true;
-      break;
+      if (length !== 13) {
+        fail(`IHDR has length ${length}, expected 13`);
+      }
+      const width = data.readUInt32BE(offset + 8);
+      const height = data.readUInt32BE(offset + 12);
+      if (width !== EXPECTED_WIDTH || height !== EXPECTED_HEIGHT) {
+        fail(`IHDR declares ${width}x${height}, expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`);
+      }
+      sawIhdr = true;
     }
+    if (type === "IEND" && length !== 0) {
+      fail("IEND chunk has a non-zero length");
+    }
+    lastType = type;
+    offset = chunkEnd;
   }
-  if (!sawIHDR) {
-    die("no IHDR chunk");
+
+  // 3. IHDR must be present and IEND must be the last chunk — nothing after it.
+  if (!sawIhdr) {
+    fail("no IHDR chunk found");
   }
-  if (!sawIEND) {
-    die("no IEND chunk — file is truncated");
+  if (lastType !== "IEND") {
+    fail("no IEND chunk at the end of the file");
   }
-  if (off !== buf.length) {
-    die("trailing bytes after IEND");
-  }
-  if (width !== 1024 || height !== 1024) {
-    die(`IHDR is ${width}x${height}, expected 1024x1024`);
-  }
-  return { width, height };
+
+  mkdirSync(OUT_DIR, { recursive: true });
+  writeFileSync(join(OUT_DIR, "entry.png"), data);
+  console.log(
+    `main.ts: copied entry.png -> ${join(OUT_DIR, "entry.png")} (${data.length} bytes, ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT})`,
+  );
 }
 
-const bytes = readFileSync(SOURCE);
-const { width, height } = checkPng(bytes);
-mkdirSync(DEST_DIR, { recursive: true });
-writeFileSync(DEST, bytes);
-console.log(
-  `main.ts: copied entry.png -> ${DEST} (${bytes.length} bytes, ${width}x${height})`,
-);
+main();
